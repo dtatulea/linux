@@ -2312,8 +2312,14 @@ static bool
 mlx5e_hw_gro_skb_has_enough_space(struct sk_buff *skb, u16 data_bcnt)
 {
 	int nr_frags = skb_shinfo(skb)->nr_frags;
+	int last_frag_len;
+	skb_frag_t *frag;
 
-	return PAGE_SIZE * nr_frags + data_bcnt <= GRO_LEGACY_MAX_SIZE;
+	frag = &skb_shinfo(skb)->frags[nr_frags - 1];
+	last_frag_len = skb_frag_size(frag);
+
+	return (nr_frags - 1) * PAGE_SIZE + last_frag_len + data_bcnt <=
+	       GRO_LEGACY_MAX_SIZE;
 }
 
 static void mlx5e_handle_rx_cqe_mpwrq_shampo(struct mlx5e_rq *rq, struct mlx5_cqe64 *cqe)
