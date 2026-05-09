@@ -11,6 +11,7 @@
 #include <linux/mlx5/device.h>
 
 struct mlx5_core_dev;
+struct mlx5_data_direct_registration;
 
 struct mlx5_data_direct_dev {
 	struct device *device;
@@ -21,16 +22,13 @@ struct mlx5_data_direct_dev {
 
 struct mlx5_data_direct {
 	struct mlx5_data_direct_dev *dev;
-	/* protects @dev, the unbind callback and serializes against bind/unbind */
+	/* protects @dev and serializes against bind/unbind */
 	struct mutex lock;
 	u32 pdn;
 	u32 mkey;
 	u32 mkey_ro;
 	u8  mkey_ro_valid : 1;
-	char vuid[MLX5_ST_SZ_BYTES(array1024_auto) + 1];
-	struct list_head reg_list;
-	void (*unbind)(void *priv);
-	void *priv;
+	struct mlx5_data_direct_registration *registration;
 };
 
 int mlx5_data_direct_init(struct mlx5_core_dev *mdev);
