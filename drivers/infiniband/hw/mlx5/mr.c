@@ -43,7 +43,6 @@
 #include "dm.h"
 #include "mlx5_ib.h"
 #include "umr.h"
-#include "data_direct.h"
 #include "dmah.h"
 
 enum {
@@ -1308,7 +1307,7 @@ static struct mlx5_ib_mr *reg_create(struct ib_pd *pd, struct ib_umem *umem,
 				      populate ? pd : dev->umrc.pd);
 	/* In case a data direct flow, overwrite the pdn field by its internal kernel PD */
 	if (umem->is_dmabuf && ksm_mode)
-		MLX5_SET(mkc, mkc, pd, dev->ddr.pdn);
+		MLX5_SET(mkc, mkc, pd, dev->mdev->data_direct.pdn);
 
 	MLX5_SET(mkc, mkc, free, !populate);
 	MLX5_SET(mkc, mkc, access_mode_1_0, access_mode);
@@ -1711,8 +1710,8 @@ reg_user_mr_dmabuf_by_data_direct(struct ib_pd *pd, u64 offset,
 	if (!PAGE_ALIGNED(virt_addr) || (access_flags & IB_ACCESS_ON_DEMAND))
 		return ERR_PTR(-EOPNOTSUPP);
 
-	mutex_lock(&dev->data_direct_lock);
-	data_direct_dev = dev->data_direct_dev;
+	mutex_lock(&dev->mdev->data_direct.lock);
+	data_direct_dev = dev->mdev->data_direct.dev;
 	if (!data_direct_dev) {
 		ret = -EINVAL;
 		goto end;
@@ -1721,7 +1720,7 @@ reg_user_mr_dmabuf_by_data_direct(struct ib_pd *pd, u64 offset,
 	/* If no device's 'data direct mkey' with RO flags exists
 	 * mask it out accordingly.
 	 */
-	if (!dev->ddr.mkey_ro_valid)
+	if (!dev->mdev->data_direct.mkey_ro_valid)
 		access_flags &= ~IB_ACCESS_RELAXED_ORDERING;
 	crossed_mr = reg_user_mr_dmabuf(pd, &data_direct_dev->pdev->dev,
 					offset, length, virt_addr, fd,
@@ -1742,11 +1741,13 @@ reg_user_mr_dmabuf_by_data_direct(struct ib_pd *pd, u64 offset,
 		goto end;
 	}
 
+	mutex_lock(&dev->data_direct_mr_lock);
 	list_add_tail(&to_mmr(crossed_mr)->dd_node, &dev->data_direct_mr_list);
+	mutex_unlock(&dev->data_direct_mr_lock);
 	to_mmr(crossing_mr)->dd_crossed_mr = to_mmr(crossed_mr);
 	to_mmr(crossing_mr)->data_direct = true;
 end:
-	mutex_unlock(&dev->data_direct_lock);
+	mutex_unlock(&dev->mdev->data_direct.lock);
 	return ret ? ERR_PTR(ret) : crossing_mr;
 }
 
@@ -2072,7 +2073,7 @@ static int mlx5_ib_revoke_data_direct_mr(struct mlx5_ib_mr *mr)
 	struct ib_umem_dmabuf *umem_dmabuf = to_ib_umem_dmabuf(mr->umem);
 	int err;
 
-	lockdep_assert_held(&dev->data_direct_lock);
+	lockdep_assert_held(&dev->data_direct_mr_lock);
 	mr->revoked = true;
 	err = mlx5r_umr_revoke_mr(mr);
 	if (WARN_ON(err))
@@ -2086,7 +2087,7 @@ void mlx5_ib_revoke_data_direct_mrs(struct mlx5_ib_dev *dev)
 {
 	struct mlx5_ib_mr *mr, *next;
 
-	lockdep_assert_held(&dev->data_direct_lock);
+	lockdep_assert_held(&dev->data_direct_mr_lock);
 
 	list_for_each_entry_safe(mr, next, &dev->data_direct_mr_list, dd_node) {
 		list_del(&mr->dd_node);
@@ -2258,12 +2259,12 @@ static int dereg_crossing_data_direct_mr(struct mlx5_ib_dev *dev,
 	if (ret)
 		return ret;
 
-	mutex_lock(&dev->data_direct_lock);
+	mutex_lock(&dev->data_direct_mr_lock);
 	if (!dd_crossed_mr->revoked)
 		list_del(&dd_crossed_mr->dd_node);
 
 	ret = __mlx5_ib_dereg_mr(&dd_crossed_mr->ibmr);
-	mutex_unlock(&dev->data_direct_lock);
+	mutex_unlock(&dev->data_direct_mr_lock);
 	return ret;
 }
 

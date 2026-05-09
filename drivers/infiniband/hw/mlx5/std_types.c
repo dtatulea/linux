@@ -10,7 +10,6 @@
 #include <linux/mlx5/eswitch.h>
 #include <linux/mlx5/vport.h>
 #include "mlx5_ib.h"
-#include "data_direct.h"
 
 #define UVERBS_MODULE_NAME mlx5_ib
 #include <rdma/uverbs_named_ioctl.h>
@@ -202,8 +201,8 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_GET_DATA_DIRECT_SYSFS_PATH)(
 	if (IS_ERR(c))
 		return PTR_ERR(c);
 	dev = to_mdev(c->ibucontext.device);
-	mutex_lock(&dev->data_direct_lock);
-	data_direct_dev = dev->data_direct_dev;
+	mutex_lock(&dev->mdev->data_direct.lock);
+	data_direct_dev = dev->mdev->data_direct.dev;
 	if (!data_direct_dev) {
 		ret = -ENODEV;
 		goto end;
@@ -226,7 +225,7 @@ static int UVERBS_HANDLER(MLX5_IB_METHOD_GET_DATA_DIRECT_SYSFS_PATH)(
 
 end:
 	kfree(dev_path);
-	mutex_unlock(&dev->data_direct_lock);
+	mutex_unlock(&dev->mdev->data_direct.lock);
 	return ret;
 }
 

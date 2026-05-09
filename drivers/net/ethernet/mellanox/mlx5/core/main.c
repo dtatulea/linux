@@ -44,6 +44,7 @@
 #include <linux/mlx5/qp.h>
 #include <linux/debugfs.h>
 #include <linux/kmod.h>
+#include <linux/mlx5/data_direct.h>
 #include <linux/mlx5/mlx5_ifc.h>
 #include <linux/mlx5/vport.h>
 #include <linux/version.h>
@@ -1483,6 +1484,10 @@ int mlx5_init_one_devl_locked(struct mlx5_core_dev *dev)
 
 	set_bit(MLX5_INTERFACE_STATE_UP, &dev->intf_state);
 
+	err = mlx5_data_direct_init(dev);
+	if (err)
+		goto err_data_direct;
+
 	err = mlx5_register_device(dev);
 	if (err)
 		goto err_register;
@@ -1499,6 +1504,8 @@ int mlx5_init_one_devl_locked(struct mlx5_core_dev *dev)
 	return 0;
 
 err_register:
+	mlx5_data_direct_cleanup(dev);
+err_data_direct:
 	clear_bit(MLX5_INTERFACE_STATE_UP, &dev->intf_state);
 	mlx5_unload(dev);
 err_load:
@@ -1547,6 +1554,7 @@ void mlx5_uninit_one(struct mlx5_core_dev *dev)
 		goto out;
 	}
 
+	mlx5_data_direct_cleanup(dev);
 	clear_bit(MLX5_INTERFACE_STATE_UP, &dev->intf_state);
 	mlx5_unload(dev);
 	mlx5_devlink_params_unregister(priv_to_devlink(dev));
@@ -2382,6 +2390,10 @@ static int __init mlx5_init(void)
 	if (err)
 		goto err_sf;
 
+	err = mlx5_data_direct_driver_register();
+	if (err)
+		goto err_dd;
+
 	err = pci_register_driver(&mlx5_core_driver);
 	if (err)
 		goto err_pci;
@@ -2389,6 +2401,8 @@ static int __init mlx5_init(void)
 	return 0;
 
 err_pci:
+	mlx5_data_direct_driver_unregister();
+err_dd:
 	mlx5_sf_driver_unregister();
 err_sf:
 	mlx5e_cleanup();
@@ -2400,6 +2414,7 @@ err_debug:
 static void __exit mlx5_cleanup(void)
 {
 	pci_unregister_driver(&mlx5_core_driver);
+	mlx5_data_direct_driver_unregister();
 	mlx5_sf_driver_unregister();
 	mlx5e_cleanup();
 	mlx5_unregister_debugfs();
