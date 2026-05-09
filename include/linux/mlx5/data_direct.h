@@ -11,7 +11,6 @@
 #include <linux/mlx5/device.h>
 
 struct mlx5_core_dev;
-struct mlx5_data_direct_registration;
 
 struct mlx5_data_direct_dev {
 	struct device *device;
@@ -28,7 +27,6 @@ struct mlx5_data_direct {
 	u32 mkey;
 	u32 mkey_ro;
 	u8  mkey_ro_valid : 1;
-	struct mlx5_data_direct_registration *registration;
 };
 
 int mlx5_data_direct_init(struct mlx5_core_dev *mdev);

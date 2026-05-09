@@ -153,6 +153,18 @@ static void mlx5_data_direct_do_unbind(struct mlx5_data_direct_registration *reg
 	mutex_unlock(&mdev->data_direct.lock);
 }
 
+/* Caller must hold mlx5_data_direct_mutex. */
+static struct mlx5_data_direct_registration *
+mlx5_data_direct_find_reg(struct mlx5_core_dev *mdev)
+{
+	struct mlx5_data_direct_registration *reg;
+
+	list_for_each_entry(reg, &mlx5_data_direct_reg_list, list)
+		if (reg->mdev == mdev)
+			return reg;
+	return NULL;
+}
+
 int mlx5_data_direct_init(struct mlx5_core_dev *mdev)
 {
 	struct mlx5_data_direct_registration *reg;
@@ -185,7 +197,6 @@ int mlx5_data_direct_init(struct mlx5_core_dev *mdev)
 		}
 	}
 	list_add_tail(&reg->list, &mlx5_data_direct_reg_list);
-	mdev->data_direct.registration = reg;
 	mutex_unlock(&mlx5_data_direct_mutex);
 	return 0;
 
@@ -202,9 +213,8 @@ void mlx5_data_direct_cleanup(struct mlx5_core_dev *mdev)
 		return;
 
 	mutex_lock(&mlx5_data_direct_mutex);
-	reg = mdev->data_direct.registration;
+	reg = mlx5_data_direct_find_reg(mdev);
 	list_del(&reg->list);
-	mdev->data_direct.registration = NULL;
 	mutex_unlock(&mlx5_data_direct_mutex);
 
 	kfree(reg);
@@ -214,30 +224,32 @@ void mlx5_data_direct_cleanup(struct mlx5_core_dev *mdev)
 int mlx5_data_direct_register(struct mlx5_core_dev *mdev,
 			      void (*unbind)(void *priv), void *priv)
 {
-	struct mlx5_data_direct_registration *reg = mdev->data_direct.registration;
+	struct mlx5_data_direct_registration *reg;
 
 	if (!mlx5_data_direct_supported(mdev))
 		return 0;
 
-	mutex_lock(&mdev->data_direct.lock);
+	mutex_lock(&mlx5_data_direct_mutex);
+	reg = mlx5_data_direct_find_reg(mdev);
 	reg->unbind = unbind;
 	reg->priv = priv;
-	mutex_unlock(&mdev->data_direct.lock);
+	mutex_unlock(&mlx5_data_direct_mutex);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mlx5_data_direct_register);
 
 void mlx5_data_direct_unregister(struct mlx5_core_dev *mdev)
 {
-	struct mlx5_data_direct_registration *reg = mdev->data_direct.registration;
+	struct mlx5_data_direct_registration *reg;
 
 	if (!mlx5_data_direct_supported(mdev))
 		return;
 
-	mutex_lock(&mdev->data_direct.lock);
+	mutex_lock(&mlx5_data_direct_mutex);
+	reg = mlx5_data_direct_find_reg(mdev);
 	reg->unbind = NULL;
 	reg->priv = NULL;
-	mutex_unlock(&mdev->data_direct.lock);
+	mutex_unlock(&mlx5_data_direct_mutex);
 }
 EXPORT_SYMBOL_GPL(mlx5_data_direct_unregister);
 
