@@ -137,6 +137,8 @@ static bool mlx5_data_direct_supported(struct mlx5_core_dev *mdev)
 static void mlx5_data_direct_bind(struct mlx5_core_dev *mdev,
 				  struct mlx5_data_direct_dev *dev)
 {
+	mlx5_core_info(mdev, "data_direct: bind vuid=%s dd_dev=%s\n",
+		      dev->vuid, dev_name(dev->device));
 	mutex_lock(&mdev->data_direct.lock);
 	mdev->data_direct.dev = dev;
 	mutex_unlock(&mdev->data_direct.lock);
@@ -146,6 +148,7 @@ static void mlx5_data_direct_do_unbind(struct mlx5_data_direct_registration *reg
 {
 	struct mlx5_core_dev *mdev = reg->mdev;
 
+	mlx5_core_info(mdev, "data_direct: unbind vuid=%s\n", reg->vuid);
 	mutex_lock(&mdev->data_direct.lock);
 	if (reg->unbind)
 		reg->unbind(reg->priv);
@@ -198,6 +201,12 @@ int mlx5_data_direct_init(struct mlx5_core_dev *mdev)
 	}
 	list_add_tail(&reg->list, &mlx5_data_direct_reg_list);
 	mutex_unlock(&mlx5_data_direct_mutex);
+
+	mlx5_core_info(mdev,
+		      "data_direct: registration=%p vuid=%s pdn=%u mkey=0x%x mkey_ro=0x%x\n",
+		      reg, reg->vuid, mdev->data_direct.pdn,
+		      mdev->data_direct.mkey,
+		      mdev->data_direct.mkey_ro_valid ? mdev->data_direct.mkey_ro : 0);
 	return 0;
 
 err_free:
@@ -234,6 +243,10 @@ int mlx5_data_direct_register(struct mlx5_core_dev *mdev,
 	reg->unbind = unbind;
 	reg->priv = priv;
 	mutex_unlock(&mlx5_data_direct_mutex);
+
+	mlx5_core_info(mdev,
+		      "data_direct: register registration=%p vuid=%s priv=%p\n",
+		      reg, reg->vuid, priv);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mlx5_data_direct_register);
@@ -250,6 +263,10 @@ void mlx5_data_direct_unregister(struct mlx5_core_dev *mdev)
 	reg->unbind = NULL;
 	reg->priv = NULL;
 	mutex_unlock(&mlx5_data_direct_mutex);
+
+	mlx5_core_info(mdev,
+		      "data_direct: unregister registration=%p vuid=%s\n",
+		      reg, reg->vuid);
 }
 EXPORT_SYMBOL_GPL(mlx5_data_direct_unregister);
 
