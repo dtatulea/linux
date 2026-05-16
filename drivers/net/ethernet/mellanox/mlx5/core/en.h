@@ -260,6 +260,7 @@ enum mlx5e_priv_flag {
 	MLX5E_PFLAG_XDP_TX_MPWQE,
 	MLX5E_PFLAG_SKB_TX_MPWQE,
 	MLX5E_PFLAG_TX_PORT_TS,
+	MLX5E_PFLAG_DATA_DIRECT,
 	MLX5E_NUM_PFLAGS, /* Keep last */
 };
 
@@ -322,6 +323,12 @@ static inline u8 mlx5e_get_dcb_num_tc(struct mlx5e_params *params)
 {
 	return params->mqprio.mode == TC_MQPRIO_MODE_DCB ?
 		params->mqprio.num_tc : 1;
+}
+
+static inline bool mlx5e_params_data_direct(struct mlx5e_params *params)
+{
+	return MLX5E_GET_PFLAG(params, MLX5E_PFLAG_DATA_DIRECT) &&
+	       params->packet_merge.type == MLX5E_PACKET_MERGE_SHAMPO;
 }
 
 /* Keep this enum consistent with the corresponding strings array
@@ -391,6 +398,7 @@ enum {
 	MLX5E_SQ_STATE_PENDING_XSK_TX,
 	MLX5E_SQ_STATE_PENDING_TLS_RX_RESYNC,
 	MLX5E_SQ_STATE_LOCK_NEEDED,
+	MLX5E_SQ_STATE_DATA_DIRECT,
 	MLX5E_NUM_SQ_STATES, /* Must be kept last */
 };
 
@@ -447,6 +455,7 @@ struct mlx5e_txqsq {
 	u8                         min_inline_mode;
 	struct device             *pdev;
 	__be32                     mkey_be;
+	__be32                     crossing_mkey_be;
 	unsigned long              state;
 	unsigned int               hw_mtu;
 	struct mlx5_clock         *clock;
@@ -676,6 +685,8 @@ struct mlx5e_rq {
 			struct mlx5e_mpw_info *info;
 			mlx5e_fp_skb_from_cqe_mpwrq skb_from_cqe_mpwrq;
 			__be32                 umr_mkey_be;
+			__be32                 ksm_child_mkey_be;
+			u32                    crossing_mkey;
 			u16                    num_strides;
 			u16                    actual_wq_head;
 			u8                     log_stride_sz;

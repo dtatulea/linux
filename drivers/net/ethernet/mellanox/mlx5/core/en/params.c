@@ -439,7 +439,9 @@ u8 mlx5e_mpwqe_get_log_num_strides(struct mlx5_core_dev *mdev,
 				   struct mlx5e_params *params,
 				   struct mlx5e_xsk_param *xsk)
 {
-	enum mlx5e_mpwrq_umr_mode umr_mode = mlx5e_mpwrq_umr_mode(mdev, xsk);
+	enum mlx5e_mpwrq_umr_mode umr_mode = mlx5e_params_data_direct(params) ?
+		MLX5E_MPWRQ_UMR_MODE_UNALIGNED :
+		mlx5e_mpwrq_umr_mode(mdev, xsk);
 	u8 page_shift = mlx5e_mpwrq_page_shift(mdev, xsk);
 	u8 log_wqe_size, log_stride_size;
 

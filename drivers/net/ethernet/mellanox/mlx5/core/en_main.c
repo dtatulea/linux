@@ -32,6 +32,7 @@
 
 #include <linux/dim.h>
 #include <net/tc_act/tc_gact.h>
+#include <linux/mlx5/data_direct.h>
 #include <linux/mlx5/fs.h>
 #include <net/vxlan.h>
 #include <net/geneve.h>
@@ -390,12 +391,13 @@ static int mlx5e_create_umr_mkey(struct mlx5_core_dev *mdev,
 				 u32 npages, u8 page_shift, u32 *umr_mkey,
 				 dma_addr_t filler_addr,
 				 enum mlx5e_mpwrq_umr_mode umr_mode,
+				 bool data_direct,
 				 u32 xsk_chunk_size)
 {
 	struct mlx5_mtt *mtt;
 	struct mlx5_ksm *ksm;
 	struct mlx5_klm *klm;
-	u32 octwords;
+	u32 octwords, pdn;
 	int inlen;
 	void *mkc;
 	u32 *in;
@@ -429,7 +431,8 @@ static int mlx5e_create_umr_mkey(struct mlx5_core_dev *mdev,
 	MLX5_SET(mkc, mkc, access_mode_1_0, mlx5e_mpwrq_access_mode(umr_mode));
 	mlx5e_mkey_set_relaxed_ordering(mdev, mkc);
 	MLX5_SET(mkc, mkc, qpn, 0xffffff);
-	MLX5_SET(mkc, mkc, pd, mdev->mlx5e_res.hw_objs.pdn);
+	pdn = data_direct ? mdev->data_direct.pdn : mdev->mlx5e_res.hw_objs.pdn;
+	MLX5_SET(mkc, mkc, pd, pdn);
 	MLX5_SET64(mkc, mkc, len, npages << page_shift);
 	MLX5_SET(mkc, mkc, translations_octword_size, octwords);
 	if (umr_mode == MLX5E_MPWRQ_UMR_MODE_TRIPLE)
@@ -492,7 +495,43 @@ static int mlx5e_create_umr_mkey(struct mlx5_core_dev *mdev,
 	return err;
 }
 
-static int mlx5e_create_rq_umr_mkey(struct mlx5_core_dev *mdev, struct mlx5e_rq *rq)
+static int mlx5e_create_crossing_vhca_mkey(struct mlx5_core_dev *mdev,
+					   u32 crossed_mkey, u64 crossed_len,
+					   u32 *crossing_mkey)
+{
+	int inlen = MLX5_ST_SZ_BYTES(create_mkey_in);
+	int access_mode = MLX5_MKC_ACCESS_MODE_CROSSING;
+	void *mkc;
+	u32 *in;
+	int err;
+
+	if (!MLX5_CAP_GEN(mdev, crossing_vhca_mkey))
+		return -EOPNOTSUPP;
+
+	in = kvzalloc(inlen, GFP_KERNEL);
+	if (!in)
+		return -ENOMEM;
+
+	mkc = MLX5_ADDR_OF(create_mkey_in, in, memory_key_mkey_entry);
+	MLX5_SET(mkc, mkc, access_mode_1_0, access_mode & 0x3);
+	MLX5_SET(mkc, mkc, access_mode_4_2, (access_mode >> 2) & 0x7);
+	MLX5_SET(mkc, mkc, crossing_target_vhca_id, MLX5_CAP_GEN(mdev, vhca_id));
+	MLX5_SET(mkc, mkc, translations_octword_size, crossed_mkey);
+	MLX5_SET(mkc, mkc, pd, mdev->mlx5e_res.hw_objs.pdn);
+	MLX5_SET(mkc, mkc, qpn, 0xffffff);
+	MLX5_SET(mkc, mkc, lr, 1);
+	MLX5_SET(mkc, mkc, lw, 1);
+	MLX5_SET64(mkc, mkc, start_addr, 0);
+	MLX5_SET64(mkc, mkc, len, crossed_len);
+
+	err = mlx5_core_create_mkey(mdev, crossing_mkey, in, inlen);
+	kvfree(in);
+	return err;
+}
+
+static int mlx5e_create_rq_umr_mkey(struct mlx5_core_dev *mdev,
+				    struct mlx5e_rq *rq,
+				    bool data_direct)
 {
 	u32 xsk_chunk_size = rq->xsk_pool ? rq->xsk_pool->chunk_size : 0;
 	u32 wq_size = mlx5_wq_ll_get_size(&rq->mpwqe.wq);
@@ -512,7 +551,8 @@ static int mlx5e_create_rq_umr_mkey(struct mlx5_core_dev *mdev, struct mlx5e_rq 
 
 	err = mlx5e_create_umr_mkey(mdev, num_entries, rq->mpwqe.page_shift,
 				    &umr_mkey, rq->wqe_overflow.addr,
-				    rq->mpwqe.umr_mode, xsk_chunk_size);
+				    rq->mpwqe.umr_mode, data_direct,
+				    xsk_chunk_size);
 	rq->mpwqe.umr_mkey_be = cpu_to_be32(umr_mkey);
 	return err;
 }
@@ -858,6 +898,7 @@ static int mlx5e_alloc_rq(struct mlx5e_params *params,
 	struct mlx5_core_dev *mdev = rq->mdev;
 	void *rqc = rqp->rqc;
 	void *rqc_wq = MLX5_ADDR_OF(rqc, rqc, wq);
+	bool data_direct = false;
 	u32 pool_size;
 	int wq_sz;
 	int err;
@@ -879,6 +920,10 @@ static int mlx5e_alloc_rq(struct mlx5e_params *params,
 
 	switch (rq->wq_type) {
 	case MLX5_WQ_TYPE_LINKED_LIST_STRIDING_RQ:
+
+		data_direct = mlx5e_params_data_direct(params) &&
+			      netif_rxq_has_unreadable_mp(rq->netdev, rq->ix);
+
 		err = mlx5_wq_ll_create(mdev, &rqp->wq, rqc_wq, &rq->mpwqe.wq,
 					&rq->wq_ctrl);
 		if (err)
@@ -893,7 +938,9 @@ static int mlx5e_alloc_rq(struct mlx5e_params *params,
 		wq_sz = mlx5_wq_ll_get_size(&rq->mpwqe.wq);
 
 		rq->mpwqe.page_shift = mlx5e_mpwrq_page_shift(mdev, xsk);
-		rq->mpwqe.umr_mode = mlx5e_mpwrq_umr_mode(mdev, xsk);
+		rq->mpwqe.umr_mode = data_direct ?
+			MLX5E_MPWRQ_UMR_MODE_UNALIGNED :
+			mlx5e_mpwrq_umr_mode(mdev, xsk);
 		rq->mpwqe.pages_per_wqe =
 			mlx5e_mpwrq_pages_per_wqe(mdev, rq->mpwqe.page_shift,
 						  rq->mpwqe.umr_mode);
@@ -917,17 +964,34 @@ static int mlx5e_alloc_rq(struct mlx5e_params *params,
 
 		rq->buff.frame0_sz = (1 << rq->mpwqe.log_stride_sz);
 
-		err = mlx5e_create_rq_umr_mkey(mdev, rq);
+		err = mlx5e_create_rq_umr_mkey(mdev, rq, data_direct);
 		if (err)
 			goto err_rq_drop_page;
 
 		err = mlx5e_rq_alloc_mpwqe_info(rq, node);
 		if (err)
-			goto err_rq_mkey;
+			goto err_rq_crossing_mkey;
 
 		err = mlx5_rq_shampo_alloc(mdev, params, rqp, rq, node);
 		if (err)
 			goto err_free_mpwqe_info;
+
+		if (data_direct) {
+			u32 umr_mkey, umr_len;
+
+			umr_mkey = be32_to_cpu(rq->mpwqe.umr_mkey_be);
+			umr_len = (u64) wq_sz * rq->mpwqe.mtts_per_wqe <<
+				      rq->mpwqe.page_shift;
+
+			rq->mpwqe.ksm_child_mkey_be =
+				cpu_to_be32(mdev->data_direct.mkey);
+
+			err = mlx5e_create_crossing_vhca_mkey(mdev, umr_mkey,
+							      umr_len,
+							      &rq->mpwqe.crossing_mkey);
+			if (err)
+				goto err_rq_mkey;
+		}
 
 		break;
 	default: /* MLX5_WQ_TYPE_CYCLIC */
@@ -1007,7 +1071,9 @@ static int mlx5e_alloc_rq(struct mlx5e_params *params,
 
 			wqe->data[0].addr = cpu_to_be64(dma_offset + headroom);
 			wqe->data[0].byte_count = cpu_to_be32(byte_count);
-			wqe->data[0].lkey = rq->mpwqe.umr_mkey_be;
+			wqe->data[0].lkey = rq->mpwqe.crossing_mkey ?
+				cpu_to_be32(rq->mpwqe.crossing_mkey) :
+				rq->mpwqe.umr_mkey_be;
 		} else {
 			struct mlx5e_rx_wqe_cyc *wqe =
 				mlx5_wq_cyc_get_wqe(&rq->wqe.wq, i);
@@ -1039,6 +1105,9 @@ err_free_by_rq_type:
 		mlx5e_rq_free_shampo(rq);
 err_free_mpwqe_info:
 		kvfree(rq->mpwqe.info);
+err_rq_crossing_mkey:
+		if (rq->mpwqe.crossing_mkey)
+			mlx5_core_destroy_mkey(mdev, rq->mpwqe.crossing_mkey);
 err_rq_mkey:
 		mlx5_core_destroy_mkey(mdev, be32_to_cpu(rq->mpwqe.umr_mkey_be));
 err_rq_drop_page:
@@ -1065,6 +1134,8 @@ static void mlx5e_free_rq(struct mlx5e_rq *rq)
 	case MLX5_WQ_TYPE_LINKED_LIST_STRIDING_RQ:
 		mlx5e_rq_free_shampo(rq);
 		kvfree(rq->mpwqe.info);
+		if (rq->mpwqe.crossing_mkey)
+			mlx5_core_destroy_mkey(rq->mdev, rq->mpwqe.crossing_mkey);
 		mlx5_core_destroy_mkey(rq->mdev, be32_to_cpu(rq->mpwqe.umr_mkey_be));
 		mlx5e_free_mpwqe_rq_drop_page(rq);
 		break;
@@ -1656,6 +1727,7 @@ static int mlx5e_alloc_txqsq(struct mlx5e_channel *c,
 	sq->pdev      = c->pdev;
 	sq->clock     = mdev->clock;
 	sq->mkey_be   = c->mkey_be;
+	sq->crossing_mkey_be = 0;
 	sq->netdev    = c->netdev;
 	sq->mdev      = c->mdev;
 	sq->channel   = c;
@@ -1674,10 +1746,21 @@ static int mlx5e_alloc_txqsq(struct mlx5e_channel *c,
 	sq->stop_room = param->stop_room;
 	sq->ptp_cyc2time = mlx5_sq_ts_translator(mdev);
 
+	if (mlx5e_params_data_direct(params)) {
+		u32 tx_crossing_mkey;
+
+		err = mlx5e_create_crossing_vhca_mkey(mdev, mdev->data_direct.mkey,
+						      U64_MAX, &tx_crossing_mkey);
+		if (err)
+			return err;
+		sq->crossing_mkey_be = cpu_to_be32(tx_crossing_mkey);
+		set_bit(MLX5E_SQ_STATE_DATA_DIRECT, &sq->state);
+	}
+
 	param->wq.db_numa_node = cpu_to_node(c->cpu);
 	err = mlx5_wq_cyc_create(mdev, &param->wq, sqc_wq, wq, &sq->wq_ctrl);
 	if (err)
-		return err;
+		goto err_crossing_mkey;
 	wq->db    = &wq->db[MLX5_SND_DBR];
 
 	err = mlx5e_alloc_txqsq_db(sq, cpu_to_node(c->cpu));
@@ -1688,7 +1771,9 @@ static int mlx5e_alloc_txqsq(struct mlx5e_channel *c,
 
 err_sq_wq_destroy:
 	mlx5_wq_destroy(&sq->wq_ctrl);
-
+err_crossing_mkey:
+	if (test_bit(MLX5E_SQ_STATE_DATA_DIRECT, &sq->state))
+		mlx5_core_destroy_mkey(mdev, be32_to_cpu(sq->crossing_mkey_be));
 	return err;
 }
 
@@ -1696,6 +1781,9 @@ void mlx5e_free_txqsq(struct mlx5e_txqsq *sq)
 {
 	kvfree(sq->dim);
 	mlx5e_free_txqsq_db(sq);
+	if (test_bit(MLX5E_SQ_STATE_DATA_DIRECT, &sq->state))
+		mlx5_core_destroy_mkey(sq->mdev,
+				       be32_to_cpu(sq->crossing_mkey_be));
 	mlx5_wq_destroy(&sq->wq_ctrl);
 }
 
@@ -5642,6 +5730,7 @@ static struct device *mlx5e_queue_get_dma_dev(struct net_device *dev,
 					      int queue_index)
 {
 	struct mlx5e_priv *priv = netdev_priv(dev);
+	struct mlx5_core_dev *mdev = priv->mdev;
 	struct mlx5e_channels *channels;
 	struct device *pdev = NULL;
 	struct mlx5e_channel *ch;
@@ -5655,6 +5744,13 @@ static struct device *mlx5e_queue_get_dma_dev(struct net_device *dev,
 
 	ch = channels->c[queue_index];
 	pdev = ch->pdev;
+
+	if (MLX5E_GET_PFLAG(&priv->channels.params, MLX5E_PFLAG_DATA_DIRECT)) {
+		mutex_lock(&mdev->data_direct.lock);
+		if (mdev->data_direct.dev)
+			pdev = &mdev->data_direct.dev->pdev->dev;
+		mutex_unlock(&mdev->data_direct.lock);
+	}
 out:
 	mutex_unlock(&priv->state_lock);
 
