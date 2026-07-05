@@ -6023,6 +6023,18 @@ void mlx5e_destroy_q_counters(struct mlx5e_priv *priv)
 	}
 }
 
+static int mlx5e_data_direct_event(struct notifier_block *nb,
+				   unsigned long action, void *data)
+{
+	struct mlx5e_priv *priv = container_of(nb, struct mlx5e_priv,
+					       data_direct_nb);
+
+	if (action == MLX5_DATA_DIRECT_UNBIND)
+		mlx5_core_dbg(priv->mdev, "data direct device unbound\n");
+
+	return NOTIFY_OK;
+}
+
 static int mlx5e_nic_init(struct mlx5_core_dev *mdev,
 			  struct net_device *netdev)
 {
@@ -6060,6 +6072,9 @@ static int mlx5e_nic_init(struct mlx5_core_dev *mdev,
 
 	mlx5e_health_create_reporters(priv);
 
+	priv->data_direct_nb.notifier_call = mlx5e_data_direct_event;
+	mlx5_data_direct_register(mdev, &priv->data_direct_nb);
+
 	/* If netdev is already registered (e.g. move from uplink to nic profile),
 	 * RTNL lock must be held before triggering netdev notifiers.
 	 */
@@ -6077,6 +6092,7 @@ static int mlx5e_nic_init(struct mlx5_core_dev *mdev,
 
 static void mlx5e_nic_cleanup(struct mlx5e_priv *priv)
 {
+	mlx5_data_direct_unregister(priv->mdev, &priv->data_direct_nb);
 	mlx5e_health_destroy_reporters(priv);
 	mlx5e_ktls_cleanup(priv);
 	mlx5e_psp_cleanup(priv);
