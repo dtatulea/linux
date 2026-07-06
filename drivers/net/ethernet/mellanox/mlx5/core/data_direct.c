@@ -222,6 +222,9 @@ static void mlx5_data_direct_bind(struct mlx5_core_dev *mdev,
 				  struct mlx5_data_direct_dev *dev)
 {
 	WRITE_ONCE(mdev->data_direct.dev, dev);
+
+	mlx5_core_info(mdev, "bound data direct device %s\n",
+		       pci_name(dev->pdev));
 }
 
 static void mlx5_data_direct_do_unbind(struct mlx5_data_direct_registration *reg)
