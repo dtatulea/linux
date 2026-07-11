@@ -23,6 +23,7 @@ struct mlx5_data_direct_dev {
 };
 
 bool mlx5_data_direct_supported(struct mlx5_core_dev *mdev);
+int mlx5_data_direct_query_vuid(struct mlx5_core_dev *dev, char *out_vuid);
 int mlx5_data_direct_ib_reg(struct mlx5_ib_dev *ibdev, char *vuid,
 			    struct notifier_block *nb);
 void mlx5_data_direct_ib_unreg(struct mlx5_ib_dev *ibdev,
