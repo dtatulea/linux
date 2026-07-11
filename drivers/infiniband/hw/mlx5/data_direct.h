@@ -9,6 +9,7 @@
 #include <linux/notifier.h>
 
 struct mlx5_ib_dev;
+struct mlx5_core_dev;
 
 enum mlx5_data_direct_event {
 	MLX5_DATA_DIRECT_UNBIND,
@@ -21,6 +22,7 @@ struct mlx5_data_direct_dev {
 	struct list_head list;
 };
 
+bool mlx5_data_direct_supported(struct mlx5_core_dev *mdev);
 int mlx5_data_direct_ib_reg(struct mlx5_ib_dev *ibdev, char *vuid,
 			    struct notifier_block *nb);
 void mlx5_data_direct_ib_unreg(struct mlx5_ib_dev *ibdev,
