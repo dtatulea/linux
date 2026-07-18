@@ -3,11 +3,14 @@
  * Copyright (c) 2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved
  */
 
-#include "mlx5_ib.h"
+#include <linux/list.h>
+#include <linux/mlx5/driver.h>
+#include <linux/mlx5/data_direct.h>
+#include <linux/mlx5/mlx5_ifc.h>
+#include <linux/pci.h>
+#include <linux/slab.h>
 
-#include <linux/notifier.h>
-
-#include "data_direct.h"
+#include "mlx5_core.h"
 
 static LIST_HEAD(mlx5_data_direct_dev_list);
 static LIST_HEAD(mlx5_data_direct_reg_list);
@@ -18,7 +21,7 @@ static LIST_HEAD(mlx5_data_direct_reg_list);
 static DEFINE_MUTEX(mlx5_data_direct_mutex);
 
 struct mlx5_data_direct_registration {
-	struct mlx5_ib_dev *ibdev;
+	struct mlx5_core_dev *mdev;
 	char vuid[MLX5_ST_SZ_BYTES(array1024_auto) + 1];
 	struct list_head list;
 	struct blocking_notifier_head users;
@@ -29,9 +32,9 @@ bool mlx5_data_direct_supported(struct mlx5_core_dev *mdev)
 	return MLX5_CAP_GEN(mdev, data_direct) &&
 	       MLX5_CAP_GEN_2(mdev, query_vuid);
 }
+EXPORT_SYMBOL_GPL(mlx5_data_direct_supported);
 
-static int mlx5_data_direct_query_vuid(struct mlx5_core_dev *dev,
-				       char *out_vuid)
+static int mlx5_data_direct_query_vuid(struct mlx5_core_dev *dev, char *out_vuid)
 {
 	u8 out[MLX5_ST_SZ_BYTES(query_vuid_out) +
 	       MLX5_ST_SZ_BYTES(array1024_auto)] = {};
@@ -109,16 +112,18 @@ static int mlx5_data_direct_set_dma_caps(struct pci_dev *pdev)
 	return 0;
 }
 
-int mlx5_data_direct_create_resources(struct mlx5_ib_dev *dev)
+int mlx5_data_direct_create_resources(struct mlx5_core_dev *mdev)
 {
 	int inlen = MLX5_ST_SZ_BYTES(create_mkey_in);
-	struct mlx5_core_dev *mdev = dev->mdev;
 	bool ro_supp = false;
 	void *mkc;
 	u32 mkey;
 	u32 pdn;
 	u32 *in;
 	int err;
+
+	if (!mlx5_data_direct_supported(mdev))
+		return 0;
 
 	err = mlx5_core_alloc_pd(mdev, &pdn);
 	if (err)
@@ -145,16 +150,16 @@ int mlx5_data_direct_create_resources(struct mlx5_ib_dev *dev)
 	if (err)
 		goto err_mkey;
 
-	dev->ddr.mkey = mkey;
-	dev->ddr.pdn = pdn;
+	mdev->data_direct.res.mkey = mkey;
+	mdev->data_direct.res.pdn = pdn;
 
 	/* create another mkey with RO support */
-	if (MLX5_CAP_GEN(dev->mdev, relaxed_ordering_write)) {
+	if (MLX5_CAP_GEN(mdev, relaxed_ordering_write)) {
 		MLX5_SET(mkc, mkc, relaxed_ordering_write, 1);
 		ro_supp = true;
 	}
 
-	if (MLX5_CAP_GEN(dev->mdev, relaxed_ordering_read)) {
+	if (MLX5_CAP_GEN(mdev, relaxed_ordering_read)) {
 		MLX5_SET(mkc, mkc, relaxed_ordering_read, 1);
 		ro_supp = true;
 	}
@@ -163,8 +168,8 @@ int mlx5_data_direct_create_resources(struct mlx5_ib_dev *dev)
 		err = mlx5_core_create_mkey(mdev, &mkey, in, inlen);
 		/* RO is defined as best effort */
 		if (!err) {
-			dev->ddr.mkey_ro = mkey;
-			dev->ddr.mkey_ro_valid = true;
+			mdev->data_direct.res.mkey_ro = mkey;
+			mdev->data_direct.res.mkey_ro_valid = true;
 		}
 	}
 
@@ -178,93 +183,100 @@ err:
 	return err;
 }
 
-void mlx5_data_direct_free_resources(struct mlx5_ib_dev *dev)
+void mlx5_data_direct_free_resources(struct mlx5_core_dev *mdev)
 {
-	if (dev->ddr.mkey_ro_valid)
-		mlx5_core_destroy_mkey(dev->mdev, dev->ddr.mkey_ro);
+	if (!mlx5_data_direct_supported(mdev))
+		return;
 
-	mlx5_core_destroy_mkey(dev->mdev, dev->ddr.mkey);
-	mlx5_core_dealloc_pd(dev->mdev, dev->ddr.pdn);
+	if (mdev->data_direct.res.mkey_ro_valid) {
+		mlx5_core_destroy_mkey(mdev, mdev->data_direct.res.mkey_ro);
+		mdev->data_direct.res.mkey_ro = 0;
+		mdev->data_direct.res.mkey_ro_valid = false;
+	}
 
-	memset(&dev->ddr, 0, sizeof(dev->ddr));
+	mlx5_core_destroy_mkey(mdev, mdev->data_direct.res.mkey);
+	mlx5_core_dealloc_pd(mdev, mdev->data_direct.res.pdn);
+	mdev->data_direct.res.mkey = 0;
+	mdev->data_direct.res.pdn = 0;
 }
 
+/* Caller must hold mlx5_data_direct_mutex. */
 static struct mlx5_data_direct_registration *
-mlx5_data_direct_find_reg(struct mlx5_ib_dev *ibdev)
+mlx5_data_direct_find_reg(struct mlx5_core_dev *mdev)
 {
 	struct mlx5_data_direct_registration *reg;
 
 	list_for_each_entry(reg, &mlx5_data_direct_reg_list, list)
-		if (reg->ibdev == ibdev)
+		if (reg->mdev == mdev)
 			return reg;
 	return NULL;
 }
 
-static void mlx5_data_direct_bind(struct mlx5_ib_dev *ibdev,
+static void mlx5_data_direct_bind(struct mlx5_core_dev *mdev,
 				  struct mlx5_data_direct_dev *dev)
 {
-	WRITE_ONCE(ibdev->data_direct_dev, dev);
+	WRITE_ONCE(mdev->data_direct.dev, dev);
 }
 
 static void mlx5_data_direct_do_unbind(struct mlx5_data_direct_registration *reg)
 {
+	struct mlx5_core_dev *mdev = reg->mdev;
 	struct mlx5_data_direct_dev *dev;
-	struct mlx5_ib_dev *ibdev = reg->ibdev;
 
-	dev = READ_ONCE(ibdev->data_direct_dev);
-	WRITE_ONCE(ibdev->data_direct_dev, NULL);
+	dev = READ_ONCE(mdev->data_direct.dev);
+	WRITE_ONCE(mdev->data_direct.dev, NULL);
 	blocking_notifier_call_chain(&reg->users, MLX5_DATA_DIRECT_UNBIND, dev);
 }
 
-int mlx5_data_direct_init(struct mlx5_ib_dev *ibdev)
+int mlx5_data_direct_init(struct mlx5_core_dev *mdev)
 {
 	struct mlx5_data_direct_registration *reg;
 	struct mlx5_data_direct_dev *dev;
 	int err;
 
-	if (!mlx5_data_direct_supported(ibdev->mdev))
+	if (!mlx5_data_direct_supported(mdev))
 		return 0;
 
 	reg = kzalloc_obj(*reg);
 	if (!reg)
 		return -ENOMEM;
-
-	reg->ibdev = ibdev;
+	reg->mdev = mdev;
 	BLOCKING_INIT_NOTIFIER_HEAD(&reg->users);
 
-	err = mlx5_data_direct_query_vuid(ibdev->mdev, reg->vuid);
+	err = mlx5_data_direct_query_vuid(mdev, reg->vuid);
 	if (err) {
-		mlx5_ib_warn(ibdev, "Failed to query VUID, disabling data direct, err=%d\n",
-			     err);
+		mlx5_core_warn(mdev,
+			       "Failed to query VUID, disabling data direct, err=%d\n",
+			       err);
 		kfree(reg);
-		return err;
+		return 0;
 	}
 
 	mutex_lock(&mlx5_data_direct_mutex);
 	list_for_each_entry(dev, &mlx5_data_direct_dev_list, list) {
 		if (strcmp(dev->vuid, reg->vuid) == 0) {
-			mlx5_data_direct_bind(ibdev, dev);
+			mlx5_data_direct_bind(mdev, dev);
 			break;
 		}
 	}
 
 	/* Add the registration to its global list, to be used upon bind/unbind
-	 * of its affiliated data direct device
+	 * of its affiliated data direct device.
 	 */
 	list_add_tail(&reg->list, &mlx5_data_direct_reg_list);
 	mutex_unlock(&mlx5_data_direct_mutex);
 	return 0;
 }
 
-void mlx5_data_direct_cleanup(struct mlx5_ib_dev *ibdev)
+void mlx5_data_direct_cleanup(struct mlx5_core_dev *mdev)
 {
 	struct mlx5_data_direct_registration *reg;
 
-	if (!mlx5_data_direct_supported(ibdev->mdev))
+	if (!mlx5_data_direct_supported(mdev))
 		return;
 
 	mutex_lock(&mlx5_data_direct_mutex);
-	reg = mlx5_data_direct_find_reg(ibdev);
+	reg = mlx5_data_direct_find_reg(mdev);
 	if (reg) {
 		list_del(&reg->list);
 		mlx5_data_direct_do_unbind(reg);
@@ -274,16 +286,16 @@ void mlx5_data_direct_cleanup(struct mlx5_ib_dev *ibdev)
 	kfree(reg);
 }
 
-int mlx5_data_direct_register(struct mlx5_ib_dev *ibdev,
+int mlx5_data_direct_register(struct mlx5_core_dev *mdev,
 			      struct notifier_block *nb)
 {
 	struct mlx5_data_direct_registration *reg;
 
-	if (!mlx5_data_direct_supported(ibdev->mdev))
+	if (!mlx5_data_direct_supported(mdev))
 		return 0;
 
 	mutex_lock(&mlx5_data_direct_mutex);
-	reg = mlx5_data_direct_find_reg(ibdev);
+	reg = mlx5_data_direct_find_reg(mdev);
 	if (reg)
 		blocking_notifier_chain_register(&reg->users, nb);
 	mutex_unlock(&mlx5_data_direct_mutex);
@@ -291,21 +303,22 @@ int mlx5_data_direct_register(struct mlx5_ib_dev *ibdev,
 }
 EXPORT_SYMBOL_GPL(mlx5_data_direct_register);
 
-void mlx5_data_direct_unregister(struct mlx5_ib_dev *ibdev,
+void mlx5_data_direct_unregister(struct mlx5_core_dev *mdev,
 				 struct notifier_block *nb)
 {
 	struct mlx5_data_direct_registration *reg;
 
-	if (!mlx5_data_direct_supported(ibdev->mdev))
+	if (!mlx5_data_direct_supported(mdev))
 		return;
 
 	mutex_lock(&mlx5_data_direct_mutex);
-	reg = mlx5_data_direct_find_reg(ibdev);
+	reg = mlx5_data_direct_find_reg(mdev);
 	if (reg)
 		blocking_notifier_chain_unregister(&reg->users, nb);
 	mutex_unlock(&mlx5_data_direct_mutex);
 }
 EXPORT_SYMBOL_GPL(mlx5_data_direct_unregister);
+
 
 static void mlx5_data_direct_dev_reg(struct mlx5_data_direct_dev *dev)
 {
@@ -314,11 +327,11 @@ static void mlx5_data_direct_dev_reg(struct mlx5_data_direct_dev *dev)
 	mutex_lock(&mlx5_data_direct_mutex);
 	list_for_each_entry(reg, &mlx5_data_direct_reg_list, list) {
 		if (strcmp(dev->vuid, reg->vuid) == 0)
-			mlx5_data_direct_bind(reg->ibdev, dev);
+			mlx5_data_direct_bind(reg->mdev, dev);
 	}
 
-	/* Add the data direct device to the global list, further IB devices may
-	 * use it later as well
+	/* Add the data direct device to the global list, further mlx5 devices
+	 * may use it later as well.
 	 */
 	list_add_tail(&dev->list, &mlx5_data_direct_dev_list);
 	mutex_unlock(&mlx5_data_direct_mutex);

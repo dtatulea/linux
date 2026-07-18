@@ -52,6 +52,7 @@
 #include <linux/mutex.h>
 
 #include <linux/mlx5/device.h>
+#include <linux/mlx5/data_direct.h>
 #include <linux/mlx5/doorbell.h>
 #include <linux/mlx5/eq.h>
 #include <linux/timecounter.h>
@@ -801,6 +802,7 @@ struct mlx5_core_dev {
 	/* sync write combining state */
 	struct mutex wc_state_lock;
 	struct devlink *shd;
+	struct mlx5_data_direct data_direct;
 };
 
 struct mlx5_db {

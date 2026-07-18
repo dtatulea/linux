@@ -3,13 +3,15 @@
  * Copyright (c) 2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved
  */
 
-#ifndef _MLX5_IB_DATA_DIRECT_H
-#define _MLX5_IB_DATA_DIRECT_H
+#ifndef _MLX5_DATA_DIRECT_H
+#define _MLX5_DATA_DIRECT_H
 
+#include <linux/list.h>
 #include <linux/notifier.h>
 
-struct mlx5_ib_dev;
 struct mlx5_core_dev;
+struct device;
+struct pci_dev;
 
 enum mlx5_data_direct_event {
 	MLX5_DATA_DIRECT_UNBIND,
@@ -26,23 +28,18 @@ struct mlx5_data_direct_resources {
 	u32 pdn;
 	u32 mkey;
 	u32 mkey_ro;
-	u8 mkey_ro_valid :1;
+	u8  mkey_ro_valid : 1;
 };
 
-int mlx5_data_direct_create_resources(struct mlx5_ib_dev *dev);
-void mlx5_data_direct_free_resources(struct mlx5_ib_dev *dev);
+struct mlx5_data_direct {
+	struct mlx5_data_direct_dev *dev;
+	struct mlx5_data_direct_resources res;
+};
 
 bool mlx5_data_direct_supported(struct mlx5_core_dev *mdev);
-
-int mlx5_data_direct_init(struct mlx5_ib_dev *ibdev);
-void mlx5_data_direct_cleanup(struct mlx5_ib_dev *ibdev);
-
-int mlx5_data_direct_register(struct mlx5_ib_dev *ibdev,
+int mlx5_data_direct_register(struct mlx5_core_dev *mdev,
 			      struct notifier_block *nb);
-void mlx5_data_direct_unregister(struct mlx5_ib_dev *ibdev,
+void mlx5_data_direct_unregister(struct mlx5_core_dev *mdev,
 				 struct notifier_block *nb);
 
-int mlx5_data_direct_driver_register(void);
-void mlx5_data_direct_driver_unregister(void);
-
-#endif
+#endif /* _MLX5_DATA_DIRECT_H */
