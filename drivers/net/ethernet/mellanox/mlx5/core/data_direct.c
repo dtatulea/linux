@@ -212,6 +212,12 @@ mlx5_data_direct_find_reg(struct mlx5_core_dev *mdev)
 	return NULL;
 }
 
+struct mlx5_data_direct_dev *mlx5_data_direct_dev(struct mlx5_core_dev *mdev)
+{
+	return READ_ONCE(mdev->data_direct.dev);
+}
+EXPORT_SYMBOL_GPL(mlx5_data_direct_dev);
+
 static void mlx5_data_direct_bind(struct mlx5_core_dev *mdev,
 				  struct mlx5_data_direct_dev *dev)
 {
@@ -223,7 +229,7 @@ static void mlx5_data_direct_do_unbind(struct mlx5_data_direct_registration *reg
 	struct mlx5_core_dev *mdev = reg->mdev;
 	struct mlx5_data_direct_dev *dev;
 
-	dev = READ_ONCE(mdev->data_direct.dev);
+	dev = mlx5_data_direct_dev(mdev);
 	WRITE_ONCE(mdev->data_direct.dev, NULL);
 	blocking_notifier_call_chain(&reg->users, MLX5_DATA_DIRECT_UNBIND, dev);
 }

@@ -37,6 +37,7 @@ struct mlx5_data_direct {
 };
 
 bool mlx5_data_direct_supported(struct mlx5_core_dev *mdev);
+struct mlx5_data_direct_dev *mlx5_data_direct_dev(struct mlx5_core_dev *mdev);
 int mlx5_data_direct_register(struct mlx5_core_dev *mdev,
 			      struct notifier_block *nb);
 void mlx5_data_direct_unregister(struct mlx5_core_dev *mdev,
